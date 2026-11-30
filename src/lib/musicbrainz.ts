@@ -216,6 +216,7 @@ interface MbReleaseDetailResponse {
         id?: string;
         title?: string;
         length?: number;
+        isrcs?: string[];
         'artist-credit'?: Array<{ name?: string; artist?: { id?: string; name?: string } }>;
       };
     }>;
@@ -355,7 +356,7 @@ export async function fetchReleaseGroupAlbum(
   const recordType = classifyReleaseGroup(group['primary-type'], group['secondary-types']) ?? 'album';
   const representative = pickRepresentativeRelease(group.releases);
   const release = representative?.id
-    ? await mbFetch<MbReleaseDetailResponse>(`/release/${representative.id}?inc=artists+recordings+media`, 10_000)
+    ? await mbFetch<MbReleaseDetailResponse>(`/release/${representative.id}?inc=artists+recordings+media+isrcs`, 10_000)
     : null;
 
   const date = group['first-release-date'] || release?.date || representative?.date || undefined;
@@ -375,6 +376,7 @@ export async function fetchReleaseGroupAlbum(
         title: recording?.title ?? track.title ?? `Track ${position}`,
         duration: durationMs ? Math.round(durationMs / 1000) : 0,
         track_position: typeof track.position === 'number' ? track.position : position,
+        isrc: recording?.isrcs?.[0],
         artist: artistName
           ? { id: fallback.artistId ?? artistMbid ?? '', name: artistName }
           : undefined,

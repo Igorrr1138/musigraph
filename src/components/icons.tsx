@@ -77,6 +77,8 @@ import {
   Envelope,
   X,
   Pulse,
+  SquaresFour,
+  Rows,
 } from '@phosphor-icons/react';
 
 export type { Icon as IconComponent } from '@phosphor-icons/react';
@@ -121,6 +123,12 @@ export {
   SpeakerSimpleHigh,
   SignOut,
   ArrowsDownUp,
+  CaretDown,
+  CaretLeft,
+  CaretRight,
+  SquaresFour,
+  Rows,
+  VinylRecord,
 };
 
 /* Aliases keeping previous call-site names working with Phosphor glyphs */

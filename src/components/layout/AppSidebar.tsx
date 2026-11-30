@@ -1,10 +1,11 @@
 import { Link, useLocation } from 'react-router-dom';
-import { House, ChartLine, StarHalf, Playlist, FadersHorizontal, Gear, Sun, Moon } from '@/components/icons';
+import { House, ChartLine, StarHalf, Playlist, FadersHorizontal, Gear, Sun, Moon, VinylRecord } from '@/components/icons';
 import { cn } from '@/lib/utils';
 import { useTheme } from '@/hooks/useTheme';
 
 const ITEMS = [
   { label: 'Home', icon: House, path: '/' },
+  { label: 'Genres', icon: VinylRecord, path: '/genre' },
   { label: 'My stats', icon: ChartLine, path: '/dashboard' },
   { label: 'Rated music', icon: StarHalf, path: '/dashboard/rated-music' },
   { label: 'Playlists', icon: Playlist, path: '/dashboard/playlists' },

@@ -58,6 +58,7 @@ var list_my_ratings_default = defineTool({
 import { createClient as createClient2 } from "npm:@supabase/supabase-js@^2.86.2";
 import { defineTool as defineTool2 } from "npm:@lovable.dev/mcp-js@0.20.1";
 import { z as z2 } from "npm:zod@^4.4.3";
+var MB_USER_AGENT = "DeepCut/0.1 ( https://github.com/Igorrr1138/musigraph )";
 function supabaseForUser2(ctx) {
   return createClient2(
     process.env.SUPABASE_URL,
@@ -71,13 +72,10 @@ function supabaseForUser2(ctx) {
 var rate_album_default = defineTool2({
   name: "rate_album",
   title: "Rate an album",
-  description: "Create or update an album rating (1-10) for the signed-in user. Requires the Deezer album id, album title, and artist name.",
+  description: "Create or update an album rating (1-10) for the signed-in user. Takes the MusicBrainz release-group MBID from `search_music`; title and artist are read from MusicBrainz.",
   inputSchema: {
-    album_deezer_id: z2.string().min(1).describe("Deezer album id (string)."),
-    album_title: z2.string().min(1),
-    artist_name: z2.string().min(1),
-    rating: z2.number().int().min(1).max(10),
-    cover_url: z2.string().url().optional()
+    album_mbid: z2.string().uuid().describe("MusicBrainz release-group MBID."),
+    rating: z2.number().int().min(1).max(10)
   },
   annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
   handler: async (input, ctx) => {
@@ -87,15 +85,33 @@ var rate_album_default = defineTool2({
         isError: true
       };
     }
+    const res = await fetch(
+      `https://musicbrainz.org/ws/2/release-group/${input.album_mbid}?inc=artist-credits&fmt=json`,
+      { headers: { "User-Agent": MB_USER_AGENT, Accept: "application/json" } }
+    );
+    if (!res.ok) {
+      return {
+        content: [{ type: "text", text: `MusicBrainz lookup failed (${res.status}).` }],
+        isError: true
+      };
+    }
+    const group = await res.json();
+    const credit = group["artist-credit"] ?? [];
+    const artistName = credit.map((c) => `${c.name ?? c.artist?.name ?? ""}${c.joinphrase ?? ""}`).join("").trim();
+    const artistMbid = credit[0]?.artist?.id ?? null;
     const sb = supabaseForUser2(ctx);
     const { data, error } = await sb.from("album_ratings").upsert(
       {
         user_id: ctx.getUserId(),
-        album_deezer_id: input.album_deezer_id,
-        album_title: input.album_title,
-        artist_name: input.artist_name,
+        album_deezer_id: group.id,
+        // historical column name; holds the release-group MBID
+        album_mbid: group.id,
+        artist_deezer_id: artistMbid,
+        // historical column name; holds the artist MBID
+        album_title: group.title,
+        artist_name: artistName || null,
         rating: input.rating,
-        cover_url: input.cover_url ?? null,
+        cover_url: `https://coverartarchive.org/release-group/${group.id}/front-500`,
         rated_at: (/* @__PURE__ */ new Date()).toISOString()
       },
       { onConflict: "user_id,album_deezer_id" }
@@ -110,7 +126,7 @@ var rate_album_default = defineTool2({
       content: [
         {
           type: "text",
-          text: `Rated "${input.album_title}" by ${input.artist_name}: ${input.rating}/10`
+          text: `Rated "${group.title}"${artistName ? ` by ${artistName}` : ""}: ${input.rating}/10`
         }
       ],
       structuredContent: { rating: data }
@@ -121,10 +137,12 @@ var rate_album_default = defineTool2({
 // src/lib/mcp/tools/search-music.ts
 import { defineTool as defineTool3 } from "npm:@lovable.dev/mcp-js@0.20.1";
 import { z as z3 } from "npm:zod@^4.4.3";
+var MB_USER_AGENT2 = "DeepCut/0.1 ( https://github.com/Igorrr1138/musigraph )";
+var creditName = (c) => (c ?? []).map((a) => a.name ?? a.artist?.name ?? "").join(" ").trim() || void 0;
 var search_music_default = defineTool3({
   name: "search_music",
   title: "Search music",
-  description: "Search for artists, albums, or tracks on Deezer (the catalog SoundVault uses).",
+  description: "Search MusicBrainz (the open catalog SoundVault is built on) for artists, albums or tracks. Album results include the release-group MBID that `rate_album` needs.",
   inputSchema: {
     query: z3.string().min(1).describe("Search text."),
     type: z3.enum(["artist", "album", "track"]).default("album").describe("What to search for."),
@@ -132,27 +150,36 @@ var search_music_default = defineTool3({
   },
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   handler: async ({ query, type, limit }) => {
-    const url = `https://api.deezer.com/search/${type}?q=${encodeURIComponent(query)}&limit=${limit}`;
-    const res = await fetch(url);
+    const entity = type === "artist" ? "artist" : type === "album" ? "release-group" : "recording";
+    const url = `https://musicbrainz.org/ws/2/${entity}?query=${encodeURIComponent(query)}&limit=${limit}&fmt=json`;
+    const res = await fetch(url, { headers: { "User-Agent": MB_USER_AGENT2, Accept: "application/json" } });
     if (!res.ok) {
       return {
-        content: [{ type: "text", text: `Deezer error: ${res.status}` }],
+        content: [{ type: "text", text: `MusicBrainz error: ${res.status}${res.status === 503 ? " (rate limited, try again in a moment)" : ""}` }],
         isError: true
       };
     }
     const json = await res.json();
-    if (json.error) {
-      return {
-        content: [{ type: "text", text: json.error.message ?? "Deezer error" }],
-        isError: true
-      };
-    }
-    const results = (json.data ?? []).map((item) => ({
-      id: String(item.id),
-      title: item.title ?? item.name,
-      artist: item.artist?.name,
-      album: item.album?.title,
-      cover: item.album?.cover_medium ?? item.cover_medium ?? item.picture_medium
+    const results = type === "artist" ? (json.artists ?? []).map((a) => ({
+      mbid: a.id,
+      title: a.name,
+      country: a.country,
+      kind: a.type,
+      note: a.disambiguation || void 0
+    })) : type === "album" ? (json["release-groups"] ?? []).map((g) => ({
+      mbid: g.id,
+      title: g.title,
+      artist: creditName(g["artist-credit"]),
+      year: g["first-release-date"]?.slice(0, 4),
+      kind: g["primary-type"],
+      cover: `https://coverartarchive.org/release-group/${g.id}/front-250`
+    })) : (json.recordings ?? []).map((r) => ({
+      mbid: r.id,
+      title: r.title,
+      artist: creditName(r["artist-credit"]),
+      album: r.releases?.[0]?.title,
+      album_mbid: r.releases?.[0]?.["release-group"]?.id,
+      seconds: r.length ? Math.round(r.length / 1e3) : void 0
     }));
     return {
       content: [{ type: "text", text: JSON.stringify(results) }],
@@ -211,7 +238,7 @@ var mcp_default = defineMcp({
   name: "soundvault-mcp",
   title: "SoundVault",
   version: "0.1.0",
-  instructions: "Tools for SoundVault, a music rating app. Use `search_music` to find artists/albums/tracks on Deezer, `rate_album` to record a 1-10 rating for the signed-in user, `list_my_ratings` to browse their rated albums, and `get_my_profile` for account info.",
+  instructions: "Tools for SoundVault, a music rating app. Use `search_music` to find artists/albums/tracks on MusicBrainz, `rate_album` to record a 1-10 rating for an album MBID for the signed-in user, `list_my_ratings` to browse their rated albums, and `get_my_profile` for account info.",
   auth: auth.oauth.issuer({
     issuer: `https://${projectRef}.supabase.co/auth/v1`,
     acceptedAudiences: "authenticated"

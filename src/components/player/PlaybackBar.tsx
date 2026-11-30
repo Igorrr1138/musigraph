@@ -1,25 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Play,
-  Pause,
   SkipForward,
   SkipBack,
-  Volume2,
-  VolumeX,
-  Volume1,
-  Shuffle,
-  Repeat,
-  Repeat1,
   Mic,
   MicOff,
   Image as ImageIcon,
   Star,
+  X,
+  Loader2,
 } from "@/components/icons";
-import { Button } from "@/components/ui/button";
-import { Slider } from "@/components/ui/slider";
-import { useYouTubePlayer } from "@/hooks/useYouTubePlayer";
+import { usePlayer } from "@/hooks/usePlayer";
 import { useVoiceAssistant } from "@/hooks/useVoiceAssistant";
+import { useTheme } from "@/hooks/useTheme";
+import { useArtistImage } from "@/hooks/useArtistImage";
 import { cn } from "@/lib/utils";
 import { cleanTrackTitle } from "@/lib/cleanMetadata";
 import { AddToPlaylistButton } from "@/components/music/AddToPlaylistButton";
@@ -29,50 +23,47 @@ import { toast } from "@/hooks/use-toast";
 import type { DeezerTrack } from "@/lib/deezer";
 import { findArtistMbid, coverArtArchiveReleaseGroupUrl } from "@/lib/musicbrainz";
 import { emitTrackRating, onTrackRating } from "@/lib/ratingEvents";
+import { deezerArtistImageUrl, deezerWebUrl, deezerWidgetSrc } from "@/lib/deezerLive";
 
-function formatTime(seconds: number): string {
-  if (!seconds || !isFinite(seconds)) return "0:00";
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-}
+const noop = () => {};
 
+/**
+ * Global playback bar. Audio comes from the official Deezer widget embedded
+ * in the centre column (30-second previews without a Deezer session); the bar
+ * around it keeps our own features: cover + links, add to playlist, the 1–10
+ * rating scale and voice rating. Prev/next step through the album tracklist.
+ */
 export function PlaybackBar() {
   const {
-    isPlaying,
+    status,
+    target,
     currentTrack,
     currentAlbumMbid,
     artistName,
     albumTitle,
-    togglePlay,
+    artistMbid: playingArtistMbid,
+    hasNext,
+    hasPrev,
     nextTrack,
     prevTrack,
-    volume,
-    setVolume,
-    currentTime,
-    duration,
-    seekTo,
-    shuffle,
-    toggleShuffle,
-    repeat,
-    cycleRepeat,
-  } = useYouTubePlayer();
-
+    close,
+  } = usePlayer();
+  const { theme } = useTheme();
   const { user } = useAuth();
+
   const [rating, setRating] = useState<number | null>(null);
   const [hoverRating, setHoverRating] = useState<number | null>(null);
-  const preDuckVolumeRef = useRef<number | null>(null);
   const [artistMbid, setArtistMbid] = useState<string | null>(null);
-  const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [coverError, setCoverError] = useState(false);
-  const [isVolumeOpen, setIsVolumeOpen] = useState(false);
   const [isRatingOpen, setIsRatingOpen] = useState(false);
   const [cursorY, setCursorY] = useState<number | null>(null);
   const ratingBarRef = useRef<HTMLDivElement | null>(null);
   const ratingContainerRef = useRef<HTMLDivElement | null>(null);
-  const volumeContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Fetch user's rating for the current track
+  const isArtistMode = target?.kind === "artist" || (!currentTrack && !!artistName);
+  const { imageUrl: fallbackArtistImage } = useArtistImage(isArtistMode ? artistName : null);
+
+  // The user's rating for the current track
   useEffect(() => {
     if (!user || !currentTrack || !currentAlbumMbid) {
       setRating(null);
@@ -103,11 +94,10 @@ export function PlaybackBar() {
     });
   }, [currentTrack, currentAlbumMbid]);
 
-  // Resolve the artist MBID from MusicBrainz so the playback bar can link
-  // back to the artist and album pages.
+  // Resolve the artist MBID so the bar can link back to the artist page.
   useEffect(() => {
-    setArtistMbid(null);
-    if (!artistName) return;
+    setArtistMbid(playingArtistMbid);
+    if (playingArtistMbid || !artistName) return;
     let cancelled = false;
     findArtistMbid("", artistName).then((mbid) => {
       if (!cancelled) setArtistMbid(mbid);
@@ -115,17 +105,15 @@ export function PlaybackBar() {
     return () => {
       cancelled = true;
     };
-  }, [artistName, currentAlbumMbid]);
+  }, [artistName, playingArtistMbid, currentAlbumMbid]);
 
-  // Derive the album cover from the current release-group MBID.
-  useEffect(() => {
-    setCoverError(false);
-    if (!currentAlbumMbid) {
-      setCoverUrl(null);
-      return;
-    }
-    setCoverUrl(coverArtArchiveReleaseGroupUrl(currentAlbumMbid, 250));
-  }, [currentAlbumMbid]);
+  useEffect(() => setCoverError(false), [currentAlbumMbid, target]);
+
+  const coverUrl = currentAlbumMbid
+    ? coverArtArchiveReleaseGroupUrl(currentAlbumMbid, 250)
+    : target?.kind === "artist"
+      ? deezerArtistImageUrl(target.id, "medium")
+      : fallbackArtistImage;
 
   const computeRatingFromEvent = useCallback((clientY: number): number => {
     const el = ratingBarRef.current;
@@ -165,8 +153,7 @@ export function PlaybackBar() {
     [user, currentTrack, currentAlbumMbid, rating],
   );
 
-  const handleSeek = useCallback(([val]: number[]) => seekTo(val), [seekTo]);
-
+  // Volume lives inside the Deezer widget, so voice rating cannot duck it.
   const {
     enabled: voiceOn,
     voiceState,
@@ -175,31 +162,11 @@ export function PlaybackBar() {
     onRatingDetected: (r) => {
       void saveRating(r);
     },
-    onDuckVolume: (ducked) => {
-      if (ducked) {
-        if (preDuckVolumeRef.current === null) preDuckVolumeRef.current = volume;
-        setVolume(Math.min(volume, 20));
-      } else if (preDuckVolumeRef.current !== null) {
-        setVolume(preDuckVolumeRef.current);
-        preDuckVolumeRef.current = null;
-      }
-    },
+    onDuckVolume: noop,
     hasActiveTrack: !!currentTrack,
   });
 
-  // Close vertical volume popover on outside click
-  useEffect(() => {
-    if (!isVolumeOpen) return;
-    const handleDown = (e: MouseEvent) => {
-      if (volumeContainerRef.current && !volumeContainerRef.current.contains(e.target as Node)) {
-        setIsVolumeOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleDown);
-    return () => document.removeEventListener("mousedown", handleDown);
-  }, [isVolumeOpen]);
-
-  // Close vertical rating popover on outside click
+  // Close the rating popover on outside click
   useEffect(() => {
     if (!isRatingOpen) return;
     const handleDown = (e: MouseEvent) => {
@@ -213,24 +180,23 @@ export function PlaybackBar() {
     return () => document.removeEventListener("mousedown", handleDown);
   }, [isRatingOpen]);
 
-  const volumeIcon = useMemo(() => {
-    if (volume === 0) return <VolumeX className="w-4 h-4" />;
-    if (volume < 50) return <Volume1 className="w-4 h-4" />;
-    return <Volume2 className="w-4 h-4" />;
-  }, [volume]);
+  if (status === "idle") return null;
 
-  if (!currentTrack) return null;
+  const title = currentTrack ? cleanTrackTitle(currentTrack.title) : artistName ? `${artistName} — top tracks` : "";
+  const searchQuery = [artistName, currentTrack?.title].filter(Boolean).join(" ");
+  const widgetSrc = target ? deezerWidgetSrc(target, theme === "dark" ? "dark" : "light") : null;
 
-  // Build a minimal DeezerTrack for AddToPlaylistButton
-  const trackForPlaylist = {
-    id: Number(currentTrack.id) || 0,
-    title: currentTrack.title,
-    duration: currentTrack.length ? Math.round(currentTrack.length / 1000) : undefined,
-  } as unknown as DeezerTrack;
+  const trackForPlaylist = currentTrack
+    ? ({
+        id: currentTrack.id,
+        title: currentTrack.title,
+        duration: currentTrack.length ? Math.round(currentTrack.length / 1000) : undefined,
+      } as unknown as DeezerTrack)
+    : null;
 
   return (
     <div className="fixed bottom-0 left-0 right-0 z-50 bg-background border-t border-ink">
-      <div className="px-4 py-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+      <div className="px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(360px,520px)_minmax(0,1fr)] items-center gap-3">
         {/* LEFT: cover + meta + add */}
         <div className="flex items-center justify-between gap-4 min-w-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -238,7 +204,7 @@ export function PlaybackBar() {
               {coverUrl && !coverError ? (
                 <img
                   src={coverUrl}
-                  alt={albumTitle ?? "Album cover"}
+                  alt={albumTitle ?? artistName ?? "Cover"}
                   className="w-full h-full object-cover"
                   onError={() => setCoverError(true)}
                   loading="lazy"
@@ -248,8 +214,8 @@ export function PlaybackBar() {
               )}
             </div>
             <div className="min-w-0">
-              <p className="font-display uppercase text-[12px] leading-[1.3] truncate">
-                {cleanTrackTitle(currentTrack.title)}
+              <p className="font-display uppercase text-[12px] leading-[1.3] truncate" title={title}>
+                {title}
               </p>
               {(artistName || albumTitle) && (
                 <div className="flex items-center gap-1 text-[11px] leading-[1.3] uppercase text-muted-foreground mt-1 min-w-0 font-display">
@@ -284,202 +250,185 @@ export function PlaybackBar() {
               )}
             </div>
           </div>
-          <div className="hidden lg:flex items-center gap-3 flex-shrink-0">
-            <AddToPlaylistButton
-              track={trackForPlaylist}
-              artistName={artistName ?? undefined}
-              albumTitle={albumTitle ?? undefined}
-              albumDeezerId={currentAlbumMbid ?? undefined}
-            />
-            <span className="caption-tech leading-none">
-              add song to
-              <br />
-              playlist
-            </span>
-          </div>
-          <div className="lg:hidden">
-            <AddToPlaylistButton
-              track={trackForPlaylist}
-              artistName={artistName ?? undefined}
-              albumTitle={albumTitle ?? undefined}
-              albumDeezerId={currentAlbumMbid ?? undefined}
-            />
-          </div>
-        </div>
-
-        {/* CENTER: controls + progress */}
-        <div className="flex flex-col items-center gap-1.5 min-w-[300px] md:min-w-[420px]">
-          <div className="flex items-center gap-6">
-            <button
-              onClick={toggleShuffle}
-              aria-label="Shuffle"
-              className={cn(
-                "text-muted-foreground hover:text-foreground transition-colors",
-                shuffle && "text-primary",
-              )}
-            >
-              <Shuffle className="w-4 h-4" />
-            </button>
-            <div className="flex items-center gap-4">
-              <button onClick={prevTrack} aria-label="Previous track" className="hover:opacity-70 transition-opacity">
-                <SkipBack className="w-6 h-6" weight="fill" />
-              </button>
-              <button onClick={togglePlay} aria-label="Play/pause" className="hover:opacity-70 transition-opacity">
-                {isPlaying ? (
-                  <Pause className="w-7 h-7" weight="fill" />
-                ) : (
-                  <Play className="w-7 h-7" weight="fill" />
-                )}
-              </button>
-              <button onClick={nextTrack} aria-label="Next track" className="hover:opacity-70 transition-opacity">
-                <SkipForward className="w-6 h-6" weight="fill" />
-              </button>
-            </div>
-            <button
-              onClick={cycleRepeat}
-              aria-label="Repeat"
-              className={cn(
-                "text-muted-foreground hover:text-foreground transition-colors",
-                repeat !== "off" && "text-primary",
-              )}
-            >
-              {repeat === "one" ? <Repeat1 className="w-4 h-4" /> : <Repeat className="w-4 h-4" />}
-            </button>
-          </div>
-
-          <div className="w-full flex items-center gap-2.5">
-            <span className="numeric text-[11px] text-muted-foreground w-10 text-right">
-              {formatTime(currentTime)}
-            </span>
-            <Slider
-              value={[currentTime]}
-              max={duration || 100}
-              step={0.5}
-              onValueChange={handleSeek}
-              className="flex-1 cursor-pointer [&_[data-radix-slider-track]]:h-[2px] [&_[data-radix-slider-track]]:rounded-none [&_[data-radix-slider-track]]:bg-border [&_[data-radix-slider-range]]:bg-primary [&_[data-radix-slider-thumb]]:h-2.5 [&_[data-radix-slider-thumb]]:w-2.5 [&_[data-radix-slider-thumb]]:rounded-none [&_[data-radix-slider-thumb]]:opacity-0 [&:hover_[data-radix-slider-thumb]]:opacity-100 [&_[data-radix-slider-thumb]]:transition-opacity [&_[data-radix-slider-thumb]]:border-foreground"
-            />
-            <span className="numeric text-[11px] text-muted-foreground w-10">{formatTime(duration)}</span>
-          </div>
-        </div>
-
-        {/* RIGHT: rating + voice + volume */}
-        <div className="flex items-start justify-end gap-8 pr-2">
-          {/* Rating — star icon toggles a vertical 1–10 scale */}
-          <div ref={ratingContainerRef} className="relative flex flex-col items-center">
-            <button
-              onClick={() => setIsRatingOpen((v) => !v)}
-              className={cn(
-                "flex items-center gap-2 text-foreground hover:opacity-70 transition-opacity",
-                isRatingOpen && "text-primary",
-              )}
-              aria-label={isRatingOpen ? "Hide rating scale" : "Rate this track"}
-              aria-expanded={isRatingOpen}
-              title={user ? `Rate this track (${rating ?? "–"}/10)` : "Sign in to rate"}
-            >
-              <Star className="w-5 h-5" weight={rating ? "fill" : "regular"} />
-              <span className="numeric text-[13px]">{rating ? String(rating).padStart(2, "0") : "–"}</span>
-            </button>
-            <span className="caption-tech mt-1.5 hidden md:inline">Rating</span>
-
-            {isRatingOpen && (
-              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 p-3 bg-background border border-ink z-50 flex flex-col items-center gap-2 min-w-[44px]">
-                <div
-                  ref={ratingBarRef}
-                  role="slider"
-                  aria-label="Rate this track"
-                  aria-valuemin={1}
-                  aria-valuemax={10}
-                  aria-valuenow={rating ?? 0}
-                  aria-orientation="vertical"
-                  tabIndex={0}
-                  onClick={(e) => saveRating(computeRatingFromEvent(e.clientY))}
-                  onMouseMove={(e) => {
-                    setHoverRating(computeRatingFromEvent(e.clientY));
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setCursorY(e.clientY - rect.top);
-                  }}
-                  onMouseLeave={() => {
-                    setHoverRating(null);
-                    setCursorY(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowUp") saveRating(Math.min(10, (rating ?? 0) + 1));
-                    else if (e.key === "ArrowDown") saveRating(Math.max(1, (rating ?? 1) - 1));
-                  }}
-                  className="relative h-28 w-1.5 bg-border cursor-pointer focus:outline-none focus:ring-1 focus:ring-foreground"
-                >
-                  <div
-                    className="absolute inset-x-0 bottom-0 bg-primary transition-all duration-150"
-                    style={{
-                      height: `${((hoverRating ?? rating ?? 0) / 10) * 100}%`,
-                      opacity: hoverRating !== null ? 0.6 : 1,
-                    }}
-                  />
-                  {hoverRating !== null && cursorY !== null && (
-                    <span
-                      className="numeric pointer-events-none absolute left-4 -translate-y-1/2 border border-ink bg-background px-1.5 py-0.5 text-xs"
-                      style={{ top: cursorY }}
-                    >
-                      {hoverRating}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Voice control */}
-          <button
-            onClick={toggleVoice}
-            className="relative flex flex-col items-center text-foreground hover:opacity-70 transition-opacity"
-            aria-label="Toggle voice control"
-          >
-            <div className="flex items-center gap-1">
-              {voiceOn ? (
-                <Mic className={cn("w-5 h-5 text-primary", voiceState === "active" && "animate-pulse")} />
-              ) : (
-                <MicOff className="w-5 h-5" />
-              )}
-              <span className="font-display uppercase text-[13px] leading-none">
-                {voiceOn ? (voiceState === "active" ? "Listening…" : "On") : "Off"}
+          {trackForPlaylist && (
+            <div className="hidden xl:flex items-center gap-3 flex-shrink-0">
+              <AddToPlaylistButton
+                track={trackForPlaylist}
+                artistName={artistName ?? undefined}
+                albumTitle={albumTitle ?? undefined}
+                albumDeezerId={currentAlbumMbid ?? undefined}
+              />
+              <span className="caption-tech leading-none">
+                add song to
+                <br />
+                playlist
               </span>
             </div>
-            <span className="caption-tech mt-1.5 whitespace-nowrap hidden md:inline">
-              {voiceOn ? 'Say "wake up" then 1–10' : "Voice control"}
-            </span>
+          )}
+        </div>
+
+        {/* CENTER: prev · Deezer widget · next */}
+        <div className="order-last col-span-2 lg:order-none lg:col-span-1 flex items-center gap-3 min-w-0">
+          <button
+            onClick={prevTrack}
+            disabled={!hasPrev}
+            aria-label="Previous track"
+            className="hover:opacity-70 transition-opacity disabled:opacity-25 disabled:cursor-default"
+          >
+            <SkipBack className="w-5 h-5" weight="fill" />
           </button>
 
-          {/* Volume */}
-          <div ref={volumeContainerRef} className="relative flex flex-col items-center">
-            <button
-              onClick={() => setIsVolumeOpen((v) => !v)}
-              className={cn(
-                "text-foreground hover:opacity-70 transition-opacity flex-shrink-0",
-                isVolumeOpen && "text-primary",
-              )}
-              aria-label={isVolumeOpen ? "Hide volume" : "Show volume"}
-              aria-expanded={isVolumeOpen}
-            >
-              {volumeIcon}
-            </button>
-            <span className="caption-tech mt-1.5 hidden md:inline">Volume</span>
-
-            {isVolumeOpen && (
-              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 p-3 bg-background border border-ink z-50 flex flex-col items-center gap-2 min-w-[44px]">
-                <Slider
-                  orientation="vertical"
-                  value={[volume]}
-                  max={100}
-                  step={1}
-                  onValueChange={([v]) => setVolume(v)}
-                  className="h-28 w-5 [&_[data-radix-slider-track]]:w-1.5 [&_[data-radix-slider-track]]:rounded-none [&_[data-radix-slider-track]]:bg-border [&_[data-radix-slider-range]]:bg-primary [&_[data-radix-slider-thumb]]:h-2.5 [&_[data-radix-slider-thumb]]:w-2.5 [&_[data-radix-slider-thumb]]:rounded-none [&_[data-radix-slider-thumb]]:border-foreground"
-                />
+          <div className="relative h-[92px] flex-1 min-w-0 border border-border bg-secondary">
+            {status === "ready" && widgetSrc ? (
+              <iframe
+                key={widgetSrc}
+                title="Deezer player"
+                src={widgetSrc}
+                className="absolute inset-0 h-full w-full border-0"
+                allow="autoplay; encrypted-media; clipboard-write"
+              />
+            ) : status === "resolving" ? (
+              <div className="absolute inset-0 flex items-center justify-center gap-2 caption-tech">
+                <Loader2 className="w-4 h-4 animate-spin" /> Finding it on Deezer…
+              </div>
+            ) : (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-3 text-center">
+                <span className="caption-tech">Not available on Deezer</span>
+                {searchQuery && (
+                  <a
+                    href={`https://www.deezer.com/search/${encodeURIComponent(searchQuery)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="caption-tech underline hover:text-foreground"
+                  >
+                    Search on deezer.com
+                  </a>
+                )}
               </div>
             )}
+          </div>
+
+          <button
+            onClick={nextTrack}
+            disabled={!hasNext}
+            aria-label="Next track"
+            className="hover:opacity-70 transition-opacity disabled:opacity-25 disabled:cursor-default"
+          >
+            <SkipForward className="w-5 h-5" weight="fill" />
+          </button>
+        </div>
+
+        {/* RIGHT: rating + voice + close */}
+        <div className="flex items-start justify-end gap-6 pr-1">
+          {currentTrack && (
+            <div ref={ratingContainerRef} className="relative flex flex-col items-center">
+              <button
+                onClick={() => setIsRatingOpen((v) => !v)}
+                className={cn(
+                  "flex items-center gap-2 text-foreground hover:opacity-70 transition-opacity",
+                  isRatingOpen && "text-primary",
+                )}
+                aria-label={isRatingOpen ? "Hide rating scale" : "Rate this track"}
+                aria-expanded={isRatingOpen}
+                title={user ? `Rate this track (${rating ?? "–"}/10)` : "Sign in to rate"}
+              >
+                <Star className="w-5 h-5" weight={rating ? "fill" : "regular"} />
+                <span className="numeric text-[13px]">{rating ? String(rating).padStart(2, "0") : "–"}</span>
+              </button>
+              <span className="caption-tech mt-1.5 hidden md:inline">Rating</span>
+
+              {isRatingOpen && (
+                <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 p-3 bg-background border border-ink z-50 flex flex-col items-center gap-2 min-w-[44px]">
+                  <div
+                    ref={ratingBarRef}
+                    role="slider"
+                    aria-label="Rate this track"
+                    aria-valuemin={1}
+                    aria-valuemax={10}
+                    aria-valuenow={rating ?? 0}
+                    aria-orientation="vertical"
+                    tabIndex={0}
+                    onClick={(e) => saveRating(computeRatingFromEvent(e.clientY))}
+                    onMouseMove={(e) => {
+                      setHoverRating(computeRatingFromEvent(e.clientY));
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setCursorY(e.clientY - rect.top);
+                    }}
+                    onMouseLeave={() => {
+                      setHoverRating(null);
+                      setCursorY(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowUp") saveRating(Math.min(10, (rating ?? 0) + 1));
+                      else if (e.key === "ArrowDown") saveRating(Math.max(1, (rating ?? 1) - 1));
+                    }}
+                    className="relative h-28 w-1.5 bg-border cursor-pointer focus:outline-none focus:ring-1 focus:ring-foreground"
+                  >
+                    <div
+                      className="absolute inset-x-0 bottom-0 bg-primary transition-all duration-150"
+                      style={{
+                        height: `${((hoverRating ?? rating ?? 0) / 10) * 100}%`,
+                        opacity: hoverRating !== null ? 0.6 : 1,
+                      }}
+                    />
+                    {hoverRating !== null && cursorY !== null && (
+                      <span
+                        className="numeric pointer-events-none absolute left-4 -translate-y-1/2 border border-ink bg-background px-1.5 py-0.5 text-xs"
+                        style={{ top: cursorY }}
+                      >
+                        {hoverRating}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {currentTrack && (
+            <button
+              onClick={toggleVoice}
+              className="relative hidden sm:flex flex-col items-center text-foreground hover:opacity-70 transition-opacity"
+              aria-label="Toggle voice control"
+            >
+              <div className="flex items-center gap-1">
+                {voiceOn ? (
+                  <Mic className={cn("w-5 h-5 text-primary", voiceState === "active" && "animate-pulse")} />
+                ) : (
+                  <MicOff className="w-5 h-5" />
+                )}
+                <span className="font-display uppercase text-[13px] leading-none">
+                  {voiceOn ? (voiceState === "active" ? "Listening…" : "On") : "Off"}
+                </span>
+              </div>
+              <span className="caption-tech mt-1.5 whitespace-nowrap hidden md:inline">
+                {voiceOn ? 'Say "wake up" then 1–10' : "Voice control"}
+              </span>
+            </button>
+          )}
+
+          <div className="flex flex-col items-center">
+            {target && (
+              <a
+                href={deezerWebUrl(target)}
+                target="_blank"
+                rel="noreferrer"
+                className="caption-tech hover:text-foreground whitespace-nowrap"
+                title="Open on Deezer"
+              >
+                Deezer ↗
+              </a>
+            )}
+            <button
+              onClick={close}
+              aria-label="Close player"
+              className="mt-1.5 text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </div>
     </div>
   );
 }
-
