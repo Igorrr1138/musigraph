@@ -3,7 +3,7 @@ import { Mic, MicOff } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useVoiceAssistant } from '@/hooks/useVoiceAssistant';
-import { useYouTubePlayer } from '@/hooks/useYouTubePlayer';
+import { usePlayer } from '@/hooks/usePlayer';
 import { useToast } from '@/hooks/use-toast';
 
 interface VoiceAssistantProps {
@@ -11,13 +11,14 @@ interface VoiceAssistantProps {
 }
 
 export function VoiceAssistant({ onRatingDetected }: VoiceAssistantProps) {
-  const { setVolumeDucked, currentTrack } = useYouTubePlayer();
+  // Volume lives inside the Deezer widget, so voice rating cannot duck it.
+  const { currentTrack } = usePlayer();
   const { toast } = useToast();
   const hasActiveTrack = !!currentTrack;
 
   const { enabled, voiceState, toggle, manualActivate } = useVoiceAssistant({
     onRatingDetected,
-    onDuckVolume: setVolumeDucked,
+    onDuckVolume: () => {},
     hasActiveTrack,
   });
 

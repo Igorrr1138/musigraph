@@ -24,7 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/use-toast';
-import { useYouTubePlayer } from '@/hooks/useYouTubePlayer';
+import { usePlayer } from '@/hooks/usePlayer';
 import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
 import { emitTrackRating, onTrackRating } from '@/lib/ratingEvents';
@@ -424,7 +424,7 @@ const AlbumPage = () => {
   const [searchParams] = useSearchParams();
   const { user } = useAuth();
   const { toast } = useToast();
-  const { playTrack: playYT, currentTrack: ytCurrentTrack } = useYouTubePlayer();
+  const { playTrack: playYT, currentTrack: ytCurrentTrack } = usePlayer();
 
   const [album, setAlbum] = useState<DeezerAlbum | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -610,6 +610,7 @@ const AlbumPage = () => {
           title: track.title,
           position,
           length: track.duration * 1000,
+          isrc: track.isrc ?? null,
         },
         String(id),
         album.artist?.name,
@@ -619,6 +620,7 @@ const AlbumPage = () => {
           title: t.title,
           position: t.track_position ?? i + 1,
           length: t.duration * 1000,
+          isrc: t.isrc ?? null,
         })),
       );
     },

@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils';
 import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
-import { useYouTubePlayer } from '@/hooks/useYouTubePlayer';
+import { usePlayer } from '@/hooks/usePlayer';
 import { VoiceAssistant } from '@/components/voice/VoiceAssistant';
 import { emitTrackRating, onTrackRating } from '@/lib/ratingEvents';
 
@@ -25,7 +25,7 @@ function getPosition(track: DeezerTrack, fallbackIndex: number): number {
 export function TrackList({ tracks, albumDeezerId, artistName, albumTitle, onAlbumScoreChange }: TrackListProps) {
   const { user } = useAuth();
   const { toast } = useToast();
-  const { playTrack: playYT, currentTrack: ytCurrentTrack } = useYouTubePlayer();
+  const { playTrack: playYT, currentTrack: ytCurrentTrack } = usePlayer();
   const [trackRatings, setTrackRatings] = useState<Record<number, number>>({});
   const [hoverRatings, setHoverRatings] = useState<Record<number, number>>({});
   const [savingTrack, setSavingTrack] = useState<number | null>(null);
@@ -116,7 +116,7 @@ export function TrackList({ tracks, albumDeezerId, artistName, albumTitle, onAlb
 
   const handlePlayTrack = useCallback((track: DeezerTrack, position: number) => {
     playYT(
-      { id: String(track.id), title: track.title, position, length: track.duration * 1000 },
+      { id: String(track.id), title: track.title, position, length: track.duration * 1000, isrc: track.isrc ?? null },
       albumDeezerId,
       artistName,
       albumTitle,
@@ -125,6 +125,7 @@ export function TrackList({ tracks, albumDeezerId, artistName, albumTitle, onAlb
         title: t.title,
         position: getPosition(t, i),
         length: t.duration * 1000,
+        isrc: t.isrc ?? null,
       })),
     );
   }, [playYT, albumDeezerId, artistName, albumTitle, tracks]);

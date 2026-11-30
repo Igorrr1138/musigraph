@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "@/hooks/useAuth";
 import { ThemeProvider } from "@/hooks/useTheme";
-import { YouTubePlayerProvider } from "@/hooks/useYouTubePlayer";
+import { PlayerProvider } from "@/hooks/usePlayer";
 import { AppShell } from "@/components/layout/AppShell";
 import { PlaybackBar } from "@/components/player/PlaybackBar";
 
@@ -31,7 +31,7 @@ const App = () => (
   <QueryClientProvider client={queryClient}>
     <ThemeProvider>
       <AuthProvider>
-        <YouTubePlayerProvider>
+        <PlayerProvider>
           <TooltipProvider>
             <Toaster />
             <Sonner />
@@ -65,7 +65,7 @@ const App = () => (
               <PlaybackBar />
             </BrowserRouter>
           </TooltipProvider>
-        </YouTubePlayerProvider>
+        </PlayerProvider>
       </AuthProvider>
     </ThemeProvider>
   </QueryClientProvider>

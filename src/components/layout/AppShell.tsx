@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { AppSidebar } from '@/components/layout/AppSidebar';
 import { Header } from '@/components/layout/Header';
+import { DataAttribution } from '@/components/layout/DataAttribution';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 
 /**
@@ -25,8 +26,9 @@ export function AppShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <Header onOpenMenu={() => setMenuOpen(true)} />
-        <main className="min-w-0 flex-1 pb-32">
+        <main className="min-w-0 flex-1 pb-44 lg:pb-36">
           <Outlet />
+          <DataAttribution />
         </main>
       </div>
     </div>

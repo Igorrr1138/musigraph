@@ -1,232 +1,301 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { GenreFilters } from '@/components/discovery/GenreFilters';
-import { GenreArtistGrid } from '@/components/discovery/GenreArtistGrid';
-import { GenreAlbumGrid } from '@/components/discovery/GenreAlbumGrid';
-import { ParentGenreTabs } from '@/components/discovery/ParentGenreTabs';
-import { SubGenrePills } from '@/components/discovery/SubGenrePills';
-import { GenreSearchBar } from '@/components/discovery/GenreSearchBar';
-import { ContentTypeToggle, type DiscoveryContentType } from '@/components/discovery/ContentTypeToggle';
-import { genreFromSlug } from '@/lib/genreWhitelist';
-import { parentCategorySlug, parentCategoryFromSlug, PARENT_CATEGORIES } from '@/lib/genreMap';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { GenreSearchField } from '@/components/genre/GenreSearchField';
+import { GenreTiles, NeighbourGenres, SubgenreRow } from '@/components/genre/GenreNavigation';
+import { AppliedFilters, GenreToolbar, type GenreFilterState, type ResultsView } from '@/components/genre/GenreToolbar';
+import { ArtistGrid, ArtistTable, SelectedArtistPanel, usePanelVisible } from '@/components/genre/ArtistResults';
+import { useAuth } from '@/hooks/useAuth';
 import {
-  getGenreArtistEntries,
-  getGenreAlbumEntries,
-  type GenreEntry,
-  type SortMode,
-} from '@/lib/genreDiscovery';
+  SORT_OPTIONS,
+  RATED_OPTIONS,
+  countryName,
+  fetchCatalogStats,
+  fetchGenreFacets,
+  fetchGenreNav,
+  fetchGenrePage,
+  type GenreQuery,
+  type GenreSort,
+  type RatedFilter,
+} from '@/lib/genreCatalog';
 import { useSeoMeta, genrePageSeo } from '@/lib/seo';
 
 /**
- * Genre Discovery page -- Bandcamp-style.
+ * Genre search — three levels (genre › subgenre › micro-genre).
  *
  * URL contract:
- *   /genre                          -> default to Rock parent
- *   /genre/:slug                    -> :slug may be a parent (rock, metal, ...)
- *                                      or a sub-genre (groove-metal, etc.)
- *   ?type=artists|albums            -> grid mode (default artists)
- *   ?country=us&decade=1990&sort=newest  -> applied to artists grid
+ *   /genre                      all genres (popular subgenres in the chip row)
+ *   /genre/:slug                any level; aliases resolve too (/genre/goth)
+ *   ?country=GB,IS              one or more countries
+ *   ?era=1990                   artists active in that decade
+ *   ?rated=rated|unrated|high|mid|low   (the signed-in user's album ratings)
+ *   ?sort=popular|my_rating|most_rated|newest|recent|name
+ *   ?view=list                  table instead of the grid
  */
 
-const FALLBACK_PARENT = 'Rock' as const;
+const PAGE_SIZE = 24;
+const SORTS = new Set<GenreSort>(SORT_OPTIONS.map((s) => s.value));
+const RATEDS = new Set<RatedFilter>(RATED_OPTIONS.map((r) => r.value).filter((v): v is RatedFilter => v !== null));
 
-const KNOWN_COUNTRIES: ReadonlyArray<string> = [
-  'US', 'GB', 'CA', 'AU', 'DE', 'FR', 'SE', 'NO', 'JP', 'BR',
-];
+const fmt = (n: number) => n.toLocaleString('en-US').replace(/,/g, ' ');
 
 const GenrePage = () => {
-  const { slug } = useParams<{ slug?: string }>();
+  const { slug: rawSlug } = useParams<{ slug?: string }>();
+  const slug = rawSlug ? decodeURIComponent(rawSlug).toLowerCase() : null;
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const panelVisible = usePanelVisible();
 
-  // Resolve the active genre + parent category. If slug is a sub-genre, the
-  // parent comes from its `category`; if it's a parent slug, the resolved
-  // genre IS the parent; if absent we default to Rock so the page is never
-  // an empty shell.
-  const { activeGenre, parentCategory, activeIsParent } = useMemo(() => {
-    const g = genreFromSlug(slug ?? null);
-    const parentFromSlug = parentCategoryFromSlug(slug ?? null);
-    if (parentFromSlug) {
-      return { activeGenre: g, parentCategory: parentFromSlug, activeIsParent: true };
-    }
-    if (g) {
-      const parent = PARENT_CATEGORIES.find(p => p === g.category) ?? FALLBACK_PARENT;
-      return { activeGenre: g, parentCategory: parent, activeIsParent: false };
-    }
-    return { activeGenre: null, parentCategory: FALLBACK_PARENT, activeIsParent: true };
-  }, [slug]);
+  /* ---------- URL state ---------- */
+  const filters: GenreFilterState = useMemo(() => {
+    const countries = (searchParams.get('country') ?? '')
+      .split(',')
+      .map((c) => c.trim().toUpperCase())
+      .filter((c) => /^[A-Z]{2}$/.test(c));
+    const eraRaw = Number.parseInt(searchParams.get('era') ?? '', 10);
+    const ratedRaw = searchParams.get('rated') as RatedFilter | null;
+    return {
+      countries: Array.from(new Set(countries)),
+      era: Number.isFinite(eraRaw) && eraRaw >= 1900 && eraRaw <= 2100 ? Math.floor(eraRaw / 10) * 10 : null,
+      rated: ratedRaw && RATEDS.has(ratedRaw) ? ratedRaw : null,
+    };
+  }, [searchParams]);
+  const sortRaw = searchParams.get('sort') as GenreSort | null;
+  const sort: GenreSort = sortRaw && SORTS.has(sortRaw) ? sortRaw : 'popular';
+  const view: ResultsView = searchParams.get('view') === 'list' ? 'list' : 'grid';
 
-  const effectiveSlug = slug ?? parentCategorySlug(FALLBACK_PARENT);
-  const heading = activeGenre?.label ?? parentCategory;
-
-  useSeoMeta(genrePageSeo(activeGenre?.label ?? parentCategory));
-
-  // ---- Content type tab (Top Artists / Top Albums) ----
-  const contentType: DiscoveryContentType =
-    searchParams.get('type') === 'albums' ? 'albums' : 'artists';
-
-  const setContentType = (next: DiscoveryContentType) => {
-    const p = new URLSearchParams(searchParams);
-    if (next === 'artists') p.delete('type');
-    else p.set('type', next);
-    setSearchParams(p, { replace: true });
-  };
-
-  // ---- Filters (for artists grid) ----
-  const filters = useMemo(
-    () => ({
-      country: searchParams.get('country') ?? null,
-      decade: (() => {
-        const raw = searchParams.get('decade');
-        if (!raw) return null;
-        const n = Number.parseInt(raw, 10);
-        return Number.isFinite(n) ? n : null;
-      })(),
-      sort: (searchParams.get('sort') as SortMode | null) ?? 'top',
-      limit: 24,
-    }),
-    [searchParams],
+  const patchParams = useCallback(
+    (patch: Record<string, string | null>) => {
+      const next = new URLSearchParams(searchParams);
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null || v === '') next.delete(k);
+        else next.set(k, v);
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
   );
 
-  const hasActiveFilters =
-    searchParams.has('country') || searchParams.has('decade') || searchParams.has('sort');
+  const setCountries = (codes: string[]) => patchParams({ country: codes.length ? codes.join(',') : null });
+  const setEra = (era: number | null) => patchParams({ era: era === null ? null : String(era) });
+  const setRated = (rated: RatedFilter | null) => patchParams({ rated });
+  const setSort = (s: GenreSort) => patchParams({ sort: s === 'popular' ? null : s });
+  const setView = (v: ResultsView) => patchParams({ view: v === 'grid' ? null : v });
+  const clearFilters = () => patchParams({ country: null, era: null, rated: null });
 
-  const resetFilters = () => {
-    const p = new URLSearchParams(searchParams);
-    p.delete('country');
-    p.delete('decade');
-    p.delete('sort');
-    setSearchParams(p, { replace: true });
-  };
+  /* ---------- data ---------- */
+  const navQuery = useQuery({
+    queryKey: ['genre-nav', slug],
+    queryFn: () => fetchGenreNav(slug),
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
+  });
+  const nav = navQuery.data;
 
-  // ---- Data fetching ----
-  const PAGE_SIZE = 24;
-  const [artists, setArtists] = useState<GenreEntry[]>([]);
-  const [albums, setAlbums] = useState<GenreEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  const facetsQuery = useQuery({
+    queryKey: ['genre-facets', slug],
+    queryFn: () => fetchGenreFacets(slug),
+    staleTime: 5 * 60_000,
+  });
 
-  // Any change of genre / tab / filters restarts pagination from page 1.
+  const statsQuery = useQuery({
+    queryKey: ['catalog-stats'],
+    queryFn: fetchCatalogStats,
+    refetchInterval: 60_000,
+  });
+
+  const q: GenreQuery = { slug, countries: filters.countries, era: filters.era, rated: filters.rated, sort };
+  const pages = useInfiniteQuery({
+    queryKey: ['genre-page', q, user?.id ?? null],
+    queryFn: ({ pageParam }) => fetchGenrePage(q, pageParam, PAGE_SIZE),
+    initialPageParam: 0,
+    getNextPageParam: (last, all) => {
+      const loaded = all.reduce((n, p) => n + p.length, 0);
+      const total = last[0]?.total_count ?? 0;
+      return last.length === PAGE_SIZE && loaded < total ? loaded : undefined;
+    },
+    staleTime: 60_000,
+  });
+
+  const artists = useMemo(() => (pages.data?.pages ?? []).flat(), [pages.data]);
+  const total = pages.isLoading ? null : artists[0]?.total_count ?? 0;
+
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   useEffect(() => {
-    setPage(1);
-    setHasMore(true);
-  }, [effectiveSlug, contentType, filters]);
+    if (!artists.length) setSelectedId(null);
+    else if (selectedId === null || !artists.some((a) => a.id === selectedId)) setSelectedId(artists[0].id);
+  }, [artists, selectedId]);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (page === 1) setIsLoading(true);
-    else setIsLoadingMore(true);
+  /* ---------- labels ---------- */
+  const node = nav?.node ?? null;
+  const activeRoot = node ? (nav?.ancestors.find((a) => a.depth === 1)?.slug ?? (node.depth === 1 ? node.slug : null)) : null;
+  const pathLabel = node ? [...(nav?.ancestors ?? []).map((a) => a.name), node.name].join(' / ') : 'All genres';
+  const unknownGenre = !!slug && navQuery.isSuccess && !node;
 
-    const merge = (prev: GenreEntry[], res: GenreEntry[]) => {
-      if (page === 1) return res;
-      const seen = new Set(prev.map(e => e.key));
-      return [...prev, ...res.filter(e => !seen.has(e.key))];
-    };
+  useSeoMeta(genrePageSeo(node?.name ?? 'All genres'));
 
-    const run = async () => {
-      try {
-        if (contentType === 'albums') {
-          const res = await getGenreAlbumEntries(effectiveSlug, { limit: PAGE_SIZE, page });
-          if (cancelled) return;
-          setAlbums(prev => merge(prev, res));
-          setHasMore(res.length >= PAGE_SIZE / 2);
-        } else {
-          const res = await getGenreArtistEntries(effectiveSlug, { limit: PAGE_SIZE, page });
-          if (cancelled) return;
-          setArtists(prev => merge(prev, res));
-          setHasMore(res.length >= PAGE_SIZE / 2);
-        }
-      } catch (err) {
-        console.error('[GenrePage] discovery fetch failed:', err);
-        if (!cancelled) {
-          if (page === 1) {
-            if (contentType === 'albums') setAlbums([]);
-            else setArtists([]);
-          }
-          setHasMore(false);
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-          setIsLoadingMore(false);
-        }
-      }
-    };
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveSlug, contentType, filters, page]);
-
-  const parentSlug = parentCategorySlug(parentCategory);
-  const activeParentSlug = parentSlug;
-  const activeSubSlug = activeIsParent ? null : activeGenre?.slug ?? null;
+  const emptyText = useMemo(() => {
+    const parts = [
+      ...filters.countries.map((c) => `Country: ${countryName(c)}`),
+      ...(filters.era !== null ? [`Era: ${filters.era}s`] : []),
+      ...(filters.rated ? [`My ratings: ${RATED_OPTIONS.find((r) => r.value === filters.rated)?.label}`] : []),
+    ];
+    return parts.length
+      ? `Nothing in ${node?.name ?? 'the catalog'} fits ${parts.join(' and ')}.`
+      : `No artists in ${node?.name ?? 'the catalog'} yet — the catalog is still being filled.`;
+  }, [filters, node]);
 
   return (
     <div className="bg-background">
-
-      <main className="container mx-auto max-w-6xl pt-8 pb-20 px-4">
-        {/* Breadcrumb */}
-        <nav className="text-xs text-muted-foreground mb-6 flex gap-2 items-center" aria-label="Breadcrumb">
-          <Link to="/" className="hover:text-foreground transition-colors">Home</Link>
-          <span>/</span>
-          <span className="text-foreground">Search by genre</span>
+      {/* Top: breadcrumbs + genre search */}
+      <div className="flex flex-col gap-3 border-b border-border px-6 py-4 md:flex-row md:items-center md:gap-6">
+        <nav className="flex shrink-0 items-center gap-2 font-display text-[11px] uppercase tracking-[0.12em]" aria-label="Breadcrumb">
+          <Link to="/" className="text-muted-foreground hover:text-foreground">Home</Link>
+          <span className="text-muted-foreground">/</span>
+          {node ? (
+            <Link to="/genre" className="text-muted-foreground hover:text-foreground">Genres</Link>
+          ) : (
+            <span className="text-primary">Genres</span>
+          )}
+          {node && (
+            <>
+              <span className="text-muted-foreground">/</span>
+              <span className="text-primary">{node.name}</span>
+            </>
+          )}
         </nav>
+        <div className="w-full md:max-w-[640px] md:flex-1">
+          <GenreSearchField />
+        </div>
+      </div>
 
-        {/* Search + Parent tiles + Sub-genre pills, grouped in a soft panel */}
-        <section className="mb-10 p-5 md:p-6 rounded-3xl bg-card/30 border border-border/40 space-y-5">
-          <GenreSearchBar />
-          <ParentGenreTabs activeParentSlug={activeParentSlug} />
-          <SubGenrePills parent={parentCategory} activeSlug={activeSubSlug} />
-        </section>
+      {/* Level 1 */}
+      <div className="px-6 py-5">
+        <GenreTiles nav={nav} activeRoot={activeRoot} />
+      </div>
 
-        {/* Heading row */}
-        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
-          <h1 className="text-4xl md:text-5xl font-boldonse uppercase tracking-wide">
-            {heading}
-          </h1>
-          <div className="flex items-center gap-3 flex-wrap">
-            <ContentTypeToggle value={contentType} onChange={setContentType} />
-            {contentType === 'artists' && (
-              <>
-                <GenreFilters countries={KNOWN_COUNTRIES} />
-                {hasActiveFilters && (
+      {/* Levels 2–3 */}
+      <SubgenreRow nav={nav} isLoading={navQuery.isLoading} />
+
+      {unknownGenre ? (
+        <div className="px-6 py-16">
+          <p className="font-display text-2xl uppercase">Unknown genre “{slug}”</p>
+          <p className="mt-2 text-muted-foreground">
+            Try the search above or <Link to="/genre" className="underline">browse all genres</Link>.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px]">
+          {/* Results */}
+          <section className="min-w-0 px-6 py-6 xl:border-r xl:border-border">
+            <GenreToolbar
+              total={total}
+              filters={filters}
+              facets={facetsQuery.data}
+              sort={sort}
+              view={view}
+              signedIn={!!user}
+              onCountries={setCountries}
+              onEra={setEra}
+              onRated={setRated}
+              onSort={setSort}
+              onView={setView}
+            />
+            <AppliedFilters
+              filters={filters}
+              onCountries={setCountries}
+              onEra={setEra}
+              onRated={setRated}
+              onClear={clearFilters}
+            />
+
+            <div className="mt-6">
+              {pages.isLoading ? (
+                <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4" aria-busy="true">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <li key={i}>
+                      <div className="aspect-square animate-pulse bg-secondary" />
+                      <div className="mt-2 h-3 w-2/3 animate-pulse bg-secondary" />
+                    </li>
+                  ))}
+                </ul>
+              ) : pages.isError ? (
+                <p className="py-12 text-muted-foreground">Could not load artists. Please try again.</p>
+              ) : artists.length === 0 ? (
+                <div className="border border-dashed border-border px-6 py-14 text-center">
+                  <p className="caption-tech">Results</p>
+                  <p className="mt-2 font-display text-xl uppercase">No artists match these filters</p>
+                  <p className="mt-2 text-sm text-muted-foreground">{emptyText}</p>
+                  {(filters.countries.length > 0 || filters.era !== null || filters.rated) && (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="mt-4 inline-flex h-8 items-center border border-ink px-3 font-display text-[11px] uppercase tracking-[0.1em] hover:bg-secondary"
+                    >
+                      Clear all filters
+                    </button>
+                  )}
+                </div>
+              ) : view === 'grid' ? (
+                <ArtistGrid artists={artists} selectedId={selectedId} onSelect={setSelectedId} panelVisible={panelVisible} />
+              ) : (
+                <ArtistTable artists={artists} selectedId={selectedId} onSelect={setSelectedId} panelVisible={panelVisible} />
+              )}
+            </div>
+
+            {artists.length > 0 && total !== null && (
+              <div className="mt-8">
+                <div className="flex items-center justify-between">
+                  <span className="caption-tech numeric">Showing {fmt(artists.length)} of {fmt(total)}</span>
+                  <span className="caption-tech numeric">{Math.round((artists.length / Math.max(total, 1)) * 100)}%</span>
+                </div>
+                <div className="mt-2 h-px w-full bg-border">
+                  <div className="h-px bg-primary" style={{ width: `${(artists.length / Math.max(total, 1)) * 100}%` }} />
+                </div>
+                {pages.hasNextPage && (
                   <button
                     type="button"
-                    onClick={resetFilters}
-                    className="text-xs uppercase tracking-wider px-3 py-2 rounded-md border border-border/50 hover:border-foreground/50 hover:text-foreground text-muted-foreground transition-colors"
+                    onClick={() => pages.fetchNextPage()}
+                    disabled={pages.isFetchingNextPage}
+                    className="mt-4 flex h-11 w-full items-center justify-center border border-border bg-secondary font-display text-[11px] uppercase tracking-[0.12em] hover:border-ink disabled:opacity-50"
                   >
-                    Reset Filters
+                    {pages.isFetchingNextPage ? 'Loading…' : `Load ${Math.min(PAGE_SIZE, total - artists.length)} more artists`}
                   </button>
                 )}
-              </>
+              </div>
             )}
-          </div>
+
+            <NeighbourGenres nav={nav} />
+          </section>
+
+          {/* Selected artist */}
+          {panelVisible && (
+            <div className="px-6 py-6">
+              <SelectedArtistPanel artists={artists} selectedId={selectedId} onSelect={setSelectedId} />
+            </div>
+          )}
         </div>
+      )}
 
-        {/* Grid */}
-        {contentType === 'artists' ? (
-          <GenreArtistGrid entries={artists} isLoading={isLoading} />
-        ) : (
-          <GenreAlbumGrid entries={albums} isLoading={isLoading} />
-        )}
-
-        {/* Pagination */}
-        {!isLoading && hasMore && (contentType === 'artists' ? artists.length : albums.length) > 0 && (
-          <div className="flex justify-center mt-10">
-            <button
-              type="button"
-              onClick={() => setPage(p => p + 1)}
-              disabled={isLoadingMore}
-              className="text-xs uppercase tracking-wider px-6 py-3 rounded-full border border-border/50 text-muted-foreground hover:text-foreground hover:border-foreground/50 transition-colors disabled:opacity-50"
-            >
-              {isLoadingMore ? 'Loading…' : 'Load more'}
-            </button>
-          </div>
-        )}
-      </main>
+      {/* Index status */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-6 py-3">
+        <span className="caption-tech">
+          <span className={statsQuery.data?.active ? 'text-primary' : undefined}>●</span>{' '}
+          <span className="text-foreground">SoundVault</span> archive system
+        </span>
+        <span className="caption-tech">
+          Genre: <span className="text-foreground">{pathLabel}</span>
+        </span>
+        <span className="caption-tech numeric">
+          <span className="text-foreground">{node ? fmt(node.artist_count) : fmt(nav?.total_artists ?? 0)}</span> artists indexed
+        </span>
+        <span className="caption-tech">
+          Index status:{' '}
+          <span className={statsQuery.data?.active ? 'border border-primary px-1 text-foreground' : 'border border-border px-1'}>
+            {statsQuery.data?.active ? 'Active' : 'Idle'}
+          </span>
+        </span>
+      </div>
     </div>
   );
 };

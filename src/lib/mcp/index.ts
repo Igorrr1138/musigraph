@@ -14,7 +14,7 @@ export default defineMcp({
   title: "SoundVault",
   version: "0.1.0",
   instructions:
-    "Tools for SoundVault, a music rating app. Use `search_music` to find artists/albums/tracks on Deezer, `rate_album` to record a 1-10 rating for the signed-in user, `list_my_ratings` to browse their rated albums, and `get_my_profile` for account info.",
+    "Tools for SoundVault, a music rating app. Use `search_music` to find artists/albums/tracks on MusicBrainz, `rate_album` to record a 1-10 rating for an album MBID for the signed-in user, `list_my_ratings` to browse their rated albums, and `get_my_profile` for account info.",
   auth: auth.oauth.issuer({
     issuer: `https://${projectRef}.supabase.co/auth/v1`,
     acceptedAudiences: "authenticated",

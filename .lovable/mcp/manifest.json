@@ -19,7 +19,7 @@
       {
         "name": "search_music",
         "title": "Search music",
-        "description": "Search for artists, albums, or tracks on Deezer (the catalog SoundVault uses).",
+        "description": "Search MusicBrainz (the open catalog SoundVault is built on) for artists, albums or tracks. Album results include the release-group MBID that `rate_album` needs.",
         "annotations": {
           "readOnlyHint": true,
           "idempotentHint": true,
@@ -90,7 +90,7 @@
       {
         "name": "rate_album",
         "title": "Rate an album",
-        "description": "Create or update an album rating (1-10) for the signed-in user. Requires the Deezer album id, album title, and artist name.",
+        "description": "Create or update an album rating (1-10) for the signed-in user. Takes the MusicBrainz release-group MBID from `search_music`; title and artist are read from MusicBrainz.",
         "annotations": {
           "readOnlyHint": false,
           "idempotentHint": true,
@@ -100,33 +100,20 @@
           "$schema": "http://json-schema.org/draft-07/schema#",
           "type": "object",
           "properties": {
-            "album_deezer_id": {
+            "album_mbid": {
               "type": "string",
-              "minLength": 1,
-              "description": "Deezer album id (string)."
-            },
-            "album_title": {
-              "type": "string",
-              "minLength": 1
-            },
-            "artist_name": {
-              "type": "string",
-              "minLength": 1
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "description": "MusicBrainz release-group MBID."
             },
             "rating": {
               "type": "integer",
               "minimum": 1,
               "maximum": 10
-            },
-            "cover_url": {
-              "type": "string",
-              "format": "uri"
             }
           },
           "required": [
-            "album_deezer_id",
-            "album_title",
-            "artist_name",
+            "album_mbid",
             "rating"
           ]
         },
